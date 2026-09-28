@@ -22,7 +22,18 @@
 #include <string.h>
 #include <math.h>
 
-#define MIX_RATE   48000
+/*
+ * Every sound this game ships is 22050 Hz (logs/asphalt5_079.log: all
+ * raw_*.glsnd). Mixing at 44100 makes the resampling step an exact 1/2
+ * instead of 48000's 0.459..., whose drifting interpolation phase added
+ * audible grit to the menu music (the only thing playing there). The MAIN
+ * port is fixed at 48 kHz, so 44100 goes through the BGM port; MAIN/48000
+ * stays as the fallback. gMixRate holds whichever opened.
+ */
+#define MIX_RATE_PREFERRED 44100
+#define MIX_RATE_FALLBACK  48000
+static int gMixRate = MIX_RATE_FALLBACK;
+#define MIX_RATE gMixRate
 #define MIX_GRAIN  1024
 #define MAX_VOICES 16
 
@@ -51,9 +62,17 @@ struct Voice {
     float gainStep;
     bool loop;
     bool paused;
+    // Fading out after a stop (see voice_release()): still mixed until the
+    // ramp reaches 0, but already "not playing" for every engine query.
+    bool stopping;
     int sndId;
     int instance;
 };
+
+// Audible voice as far as the engine is concerned (not fading out).
+static inline bool voice_live(const Voice *v) {
+    return v->smp && !v->stopping;
+}
 
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static bool gAudioReady = false;
@@ -352,7 +371,14 @@ static void mix_voice(Voice *v, int *accL, int *accR, int frames) {
         if (v->fadeFramesLeft > 0) {
             v->gain += v->gainStep;
             v->fadeFramesLeft--;
-            if (v->fadeFramesLeft == 0) v->gain = v->targetGain;
+            if (v->fadeFramesLeft == 0) {
+                v->gain = v->targetGain;
+                if (v->stopping) {
+                    v->smp = NULL;
+                    v->stopping = false;
+                    break;
+                }
+            }
         }
 
         unsigned f0 = v->pos_int;
@@ -373,7 +399,7 @@ static void mix_voice(Voice *v, int *accL, int *accR, int frames) {
             f1 = (v->loop) ? 0 : f0; // Loop around, or clamp to last frame
         }
 
-        int frac = v->pos_frac >> 24; // 8-bit fraction for interpolation (0-255)
+        int frac = (int) (v->pos_frac >> 18); // 14-bit fraction (0-16383)
 
         int sl0, sr0, sl1, sr1;
         if (s->channels == 1) {
@@ -387,8 +413,8 @@ static void mix_voice(Voice *v, int *accL, int *accR, int frames) {
         }
 
         // Linear interpolation
-        int sl = sl0 + (((sl1 - sl0) * frac) >> 8);
-        int sr = sr0 + (((sr1 - sr0) * frac) >> 8);
+        int sl = sl0 + (((sl1 - sl0) * frac) >> 14);
+        int sr = sr0 + (((sr1 - sr0) * frac) >> 14);
 
         accL[i] += (int)(sl * v->gain);
         accR[i] += (int)(sr * v->gain);
@@ -400,6 +426,31 @@ static void mix_voice(Voice *v, int *accL, int *accR, int frames) {
             v->pos_int += v->step_int;
         }
     }
+}
+
+// Voice that actually contributes to the mix: ambient loops started at
+// volume 0 (audio_set_ambient_scope) or voices fading out must not lower
+// everyone else's level through the 1/sqrt(N) compensation.
+static inline bool voice_audible(const Voice *v) {
+    return v->smp && !v->paused && !v->stopping
+        && (v->gain > 0.001f || v->targetGain > 0.001f);
+}
+
+// Per-sample one-pole slew for the mix compensation: ~10ms time constant at 44.1-48 kHz.
+#define COMP_SLEW 0.00208f
+
+// Transparent below |x| = 0.8 (tanh already squashed quiet music by up to
+// ~14% and added harmonics to every loud passage), smooth knee above,
+// asymptote at 1.0 -- continuous in value and slope at the knee. The knee
+// sits above the 0.703 single-voice headroom so a lone full-scale song (the
+// main menu) never touches it; a 0.5 knee still flattened every music peak.
+static inline float soft_clip(float x) {
+    const float knee = 0.8f;
+    float a = fabsf(x);
+    if (a <= knee) return x;
+    float over = (a - knee) / (1.0f - knee);
+    float y = knee + (1.0f - knee) * (over / (1.0f + over));
+    return x < 0.0f ? -y : y;
 }
 
 static int mixer_thread(SceSize args, void *argp) {
@@ -414,9 +465,9 @@ static int mixer_thread(SceSize args, void *argp) {
 
         pthread_mutex_lock(&gLock);
         int active = 0;
-        if (gBig.smp && !gBig.paused) active++;
+        if (voice_audible(&gBig)) active++;
         for (int v = 0; v < MAX_VOICES; v++) {
-            if (gVoices[v].smp && !gVoices[v].paused) active++;
+            if (voice_audible(&gVoices[v])) active++;
         }
         mix_voice(&gBig, accL, accR, MIX_GRAIN);
         for (int v = 0; v < MAX_VOICES; v++) {
@@ -426,13 +477,21 @@ static int mixer_thread(SceSize args, void *argp) {
 
         // Gain compensation + soft limiter: two full-scale voices already
         // exceed int16 even with the old 0.7 headroom. Scale by 1/sqrt(N)
-        // and soft-clip with tanh instead of hard-clipping to a square wave.
-        float comp = 0.703f / sqrtf(active > 1 ? (float) active : 1.0f);
+        // and soft-clip instead of hard-clipping to a square wave.
+        //
+        // Crackling in the main menu / results screen (GitHub report): comp
+        // used to be applied as a hard step at every 21ms grain boundary, so
+        // each short UI sound (menu clicks, the results tally ticks) starting
+        // or ending changed the music's level by ~30% instantly -- a click
+        // per sound. In a race the voice count barely changes, which is why
+        // only menus crackled. Glide towards the new level per sample
+        // (~10ms time constant) instead of jumping.
+        static float comp = 0.703f;
+        float compTarget = 0.703f / sqrtf(active > 1 ? (float) active : 1.0f);
         for (int i = 0; i < MIX_GRAIN; i++) {
-            float l = ((float) accL[i] * comp) / 32768.0f;
-            float r = ((float) accR[i] * comp) / 32768.0f;
-            l = tanhf(l);
-            r = tanhf(r);
+            comp += (compTarget - comp) * COMP_SLEW;
+            float l = soft_clip(((float) accL[i] * comp) / 32768.0f);
+            float r = soft_clip(((float) accR[i] * comp) / 32768.0f);
 
             outBuf[i * 2] = (short) (l * 32767.0f);
             outBuf[i * 2 + 1] = (short) (r * 32767.0f);
@@ -464,7 +523,14 @@ void audio_init(void) {
     pthread_mutex_init(&gCacheLock, NULL);
     pthread_mutex_init(&gQueueLock, NULL);
 
-    gPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, MIX_GRAIN, MIX_RATE, SCE_AUDIO_OUT_MODE_STEREO);
+    gMixRate = MIX_RATE_PREFERRED;
+    gPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, MIX_GRAIN, gMixRate, SCE_AUDIO_OUT_MODE_STEREO);
+    if (gPort < 0) {
+        l_warn("[audio] BGM port at %d Hz failed (0x%08X), falling back to MAIN at %d Hz",
+               gMixRate, (unsigned) gPort, MIX_RATE_FALLBACK);
+        gMixRate = MIX_RATE_FALLBACK;
+        gPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, MIX_GRAIN, gMixRate, SCE_AUDIO_OUT_MODE_STEREO);
+    }
     if (gPort < 0) {
         l_error("[audio] sceAudioOutOpenPort failed (0x%08X)", (unsigned) gPort);
         return;
@@ -497,7 +563,7 @@ void audio_init(void) {
     }
 
     gAudioReady = true;
-    l_success("[audio] audio subsystem initialized successfully (sceAudioOut 48kHz stereo)");
+    l_success("[audio] audio subsystem initialized successfully (sceAudioOut %d Hz stereo)", gMixRate);
 }
 
 void audio_shutdown(void) {
@@ -585,6 +651,23 @@ void GLMediaPlayer_loadSoundBig(jmethodID id, va_list args) {
 // ~15s goes to the dedicated gBig voice instead.
 #define BIG_LOOP_FRAMES (22050 * 15)
 
+// ~5ms fade-out on stop instead of cutting the waveform mid-cycle (a click
+// per stop -- the menus stop/restart UI sounds constantly). Caller holds
+// gLock. The voice is "not playing" for the engine immediately.
+#define STOP_FADE_FRAMES 256
+
+static void voice_release(Voice *v) {
+    if (!v->smp || v->stopping) return;
+    if (v->paused || v->gain <= 0.001f) {
+        v->smp = NULL;
+        return;
+    }
+    v->stopping = true;
+    v->targetGain = 0.0f;
+    v->fadeFramesLeft = STOP_FADE_FRAMES;
+    v->gainStep = -v->gain / (float) STOP_FADE_FRAMES;
+}
+
 void audio_play_sound_big(int sndId, float vol, int loop);
 
 static void voice_set_step(Voice *v, int rate, float pitch) {
@@ -639,7 +722,7 @@ void audio_play_sound(int sndId, int instance, float vol, float pitch, int loop)
     // in the pool. logs/asphalt5_077.log showed the race music (sndId 7,
     // 105s, loop=0 on this path) starting here ~50ms after
     // playSoundBig(7) -- two copies of the song playing on top of each other.
-    if (gBig.smp && gBig.sndId == sndId && !gBig.paused) {
+    if (voice_live(&gBig) && gBig.sndId == sndId && !gBig.paused) {
         pthread_mutex_unlock(&gLock);
         return;
     }
@@ -647,7 +730,7 @@ void audio_play_sound(int sndId, int instance, float vol, float pitch, int loop)
     // is already live. Refresh vol/pitch/loop but do NOT reset pos -- a
     // restart on every re-fire is a stutter/buzz at the re-fire rate.
     for (int i = 0; i < MAX_VOICES; i++) {
-        if (gVoices[i].smp && gVoices[i].sndId == sndId && !gVoices[i].paused) {
+        if (voice_live(&gVoices[i]) && gVoices[i].sndId == sndId && !gVoices[i].paused) {
             Voice *e = &gVoices[i];
             voice_set_step(e, s->rate, pitch > 0.0f ? pitch : 1.0f);
             e->targetGain = vol;
@@ -660,6 +743,10 @@ void audio_play_sound(int sndId, int instance, float vol, float pitch, int loop)
     Voice *v = NULL;
     for (int i = 0; i < MAX_VOICES; i++) {
         if (!gVoices[i].smp) { v = &gVoices[i]; break; }
+    }
+    // Next best: a voice that is only finishing its stop fade.
+    for (int i = 0; !v && i < MAX_VOICES; i++) {
+        if (gVoices[i].stopping) v = &gVoices[i];
     }
     if (!v) {
         // Prefer stealing a one-shot over killing a loop (engine hum,
@@ -676,11 +763,19 @@ void audio_play_sound(int sndId, int instance, float vol, float pitch, int loop)
     // an unexplained loop from the console log.
     // (Logged after unlocking -- never do log I/O while holding gLock, the
     // mixer thread blocks on it.)
+    // Off by default (AUDIO_TRACE_STARTS): every log line is an unbuffered
+    // write to the memory card on this (the render) thread, ~10ms each --
+    // logs/asphalt5_080.log had ~200 of these in one race, i.e. seconds of
+    // frame hitches. It served its purpose (identifying sndId 163's caller).
+#ifdef AUDIO_TRACE_STARTS
     static SceUInt64 last_log_us[MAX_SOUNDS];
     SceUInt64 now = sceKernelGetProcessTimeWide();
     bool log_start = sndId >= 0 && sndId < MAX_SOUNDS && now - last_log_us[sndId] > 1000000;
     if (log_start)
         last_log_us[sndId] = now;
+#else
+    const bool log_start = false;
+#endif
 
     voice_set_step(v, s->rate, pitch > 0.0f ? pitch : 1.0f);
     v->pos_int = 0;
@@ -694,6 +789,7 @@ void audio_play_sound(int sndId, int instance, float vol, float pitch, int loop)
     v->gainStep = vol / 128.0f;
     v->loop = loop ? true : false;
     v->paused = false;
+    v->stopping = false;
     v->sndId = sndId;
     v->instance = instance;
     v->smp = s;
@@ -713,22 +809,39 @@ void audio_play_sound_big(int sndId, float vol, int loop) {
     if (vol > 1.0f) vol = 1.0f;
 
     pthread_mutex_lock(&gLock);
+    // GS_SoundOptionsControlMenu re-issues playSoundBig for the song that is
+    // already playing once per frame (24 calls in 0.5s in
+    // logs/asphalt5_079.log). Restarting it every time was a stutter/crackle
+    // at the frame rate: keep it running, just take the new volume/loop.
+    if (voice_live(&gBig) && gBig.sndId == sndId && gBig.smp == s) {
+        gBig.loop = loop ? true : false;
+        gBig.paused = false;
+        gBig.targetGain = vol;
+        gBig.fadeFramesLeft = 1024;
+        gBig.gainStep = (vol - gBig.gain) / 1024.0f;
+        pthread_mutex_unlock(&gLock);
+        return;
+    }
     // Same song already started on a pool voice (the reverse order of the
     // dedup in audio_play_sound()): drop that copy, the big voice owns it.
     for (int i = 0; i < MAX_VOICES; i++)
-        if (gVoices[i].smp && gVoices[i].sndId == sndId)
-            gVoices[i].smp = NULL;
+        if (voice_live(&gVoices[i]) && gVoices[i].sndId == sndId)
+            voice_release(&gVoices[i]);
     double step_d = (double) s->rate / (double) MIX_RATE;
     gBig.step_int = (unsigned int) step_d;
     gBig.step_frac = (unsigned int) ((step_d - (double)gBig.step_int) * 4294967296.0);
     gBig.pos_int = 0;
     gBig.pos_frac = 0;
     gBig.pitch = 1.0f;
-    gBig.gain = gBig.targetGain = vol;
-    gBig.fadeFramesLeft = 0;
-    gBig.gainStep = 0.0f;
+    // Same short attack as the pool voices: a new song replacing the old
+    // one mid-waveform would otherwise click.
+    gBig.gain = 0.0f;
+    gBig.targetGain = vol;
+    gBig.fadeFramesLeft = STOP_FADE_FRAMES;
+    gBig.gainStep = vol / (float) STOP_FADE_FRAMES;
     gBig.loop = loop ? true : false;
     gBig.paused = false;
+    gBig.stopping = false;
     gBig.sndId = sndId;
     gBig.instance = -1;
     gBig.smp = s;
@@ -739,8 +852,8 @@ void audio_play_sound_big(int sndId, float vol, int loop) {
 void audio_stop_all(void) {
     if (!gAudioReady) return;
     pthread_mutex_lock(&gLock);
-    for (int i = 0; i < MAX_VOICES; i++) gVoices[i].smp = NULL;
-    gBig.smp = NULL;
+    for (int i = 0; i < MAX_VOICES; i++) voice_release(&gVoices[i]);
+    voice_release(&gBig);
     pthread_mutex_unlock(&gLock);
 }
 
@@ -748,9 +861,9 @@ int audio_is_sound_playing(int sndId) {
     if (!gAudioReady) return 0;
     pthread_mutex_lock(&gLock);
     int playing = 0;
-    if (gBig.smp && gBig.sndId == sndId && !gBig.paused) playing = 1;
+    if (voice_live(&gBig) && gBig.sndId == sndId && !gBig.paused) playing = 1;
     for (int i = 0; !playing && i < MAX_VOICES; i++) {
-        if (gVoices[i].smp && gVoices[i].sndId == sndId && !gVoices[i].paused)
+        if (voice_live(&gVoices[i]) && gVoices[i].sndId == sndId && !gVoices[i].paused)
             playing = 1;
     }
     pthread_mutex_unlock(&gLock);
@@ -773,11 +886,11 @@ void GLMediaPlayer_playSound(jmethodID id, va_list args) {
 // the fallback every one of those updates misses and loops never stop.
 static Voice *voice_find(int sndId, int instance) {
     for (int i = 0; i < MAX_VOICES; i++) {
-        if (gVoices[i].smp && gVoices[i].sndId == sndId && gVoices[i].instance == instance)
+        if (voice_live(&gVoices[i]) && gVoices[i].sndId == sndId && gVoices[i].instance == instance)
             return &gVoices[i];
     }
     for (int i = 0; i < MAX_VOICES; i++) {
-        if (gVoices[i].smp && gVoices[i].sndId == sndId)
+        if (voice_live(&gVoices[i]) && gVoices[i].sndId == sndId)
             return &gVoices[i];
     }
     return NULL;
@@ -787,8 +900,8 @@ void audio_stop_sound(int sndId, int instance) {
     if (!gAudioReady) return;
     pthread_mutex_lock(&gLock);
     Voice *v = voice_find(sndId, instance);
-    if (v) v->smp = NULL;
-    if (gBig.smp && gBig.sndId == sndId) gBig.smp = NULL;
+    if (v) voice_release(v);
+    if (voice_live(&gBig) && gBig.sndId == sndId) voice_release(&gBig);
     pthread_mutex_unlock(&gLock);
 }
 
@@ -831,7 +944,7 @@ void GLMediaPlayer_setLoopBig(jmethodID id, va_list args) {
     int sndId = va_arg(args, jint);
     jboolean loop = va_arg(args, jint);
     pthread_mutex_lock(&gLock);
-    if (gBig.smp && gBig.sndId == sndId) {
+    if (voice_live(&gBig) && gBig.sndId == sndId) {
         gBig.loop = loop ? true : false;
     }
     pthread_mutex_unlock(&gLock);
@@ -884,7 +997,7 @@ void GLMediaPlayer_stopSoundBig(jmethodID id, va_list args) {
     (void) id;
     (void) args;
     pthread_mutex_lock(&gLock);
-    gBig.smp = NULL;
+    voice_release(&gBig);
     pthread_mutex_unlock(&gLock);
 }
 
@@ -908,8 +1021,15 @@ void GLMediaPlayer_setVolumeBig(jmethodID id, va_list args) {
     if (vol < 0.0f) vol = 0.0f;
     if (vol > 1.0f) vol = 1.0f;
     
+    // Ramp like audio_set_voice_volume(): the engine fades the menu/results
+    // music with one setVolumeBig per frame, and a hard step every frame is
+    // audible zipper noise (part of the menu/results crackling report).
     pthread_mutex_lock(&gLock);
-    gBig.gain = gBig.targetGain = vol;
+    if (!gBig.stopping) {
+        gBig.targetGain = vol;
+        gBig.fadeFramesLeft = 1024;
+        gBig.gainStep = (vol - gBig.gain) / 1024.0f;
+    }
     pthread_mutex_unlock(&gLock);
 }
 
@@ -925,7 +1045,7 @@ void GLMediaPlayer_setPitch(jmethodID id, va_list args) {
 void GLMediaPlayer_stopAllSounds(jmethodID id, va_list args) {
     (void) id; (void) args;
     pthread_mutex_lock(&gLock);
-    for (int i = 0; i < MAX_VOICES; i++) gVoices[i].smp = NULL;
+    for (int i = 0; i < MAX_VOICES; i++) voice_release(&gVoices[i]);
     pthread_mutex_unlock(&gLock);
 }
 
@@ -936,7 +1056,7 @@ void GLMediaPlayer_stopAllPool(jmethodID id, va_list args) {
 void GLMediaPlayer_stopAllBig(jmethodID id, va_list args) {
     (void) id; (void) args;
     pthread_mutex_lock(&gLock);
-    gBig.smp = NULL;
+    voice_release(&gBig);
     pthread_mutex_unlock(&gLock);
 }
 
@@ -945,5 +1065,5 @@ void GLMediaPlayer_initSoundPoolArray(jmethodID id, va_list args) { (void) id; (
 
 jboolean GLMediaPlayer_isMediaPlaying(jmethodID id, va_list args) {
     (void) id; (void) args;
-    return gBig.smp != NULL && !gBig.paused;
+    return voice_live(&gBig) && !gBig.paused;
 }

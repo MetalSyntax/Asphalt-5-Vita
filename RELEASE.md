@@ -1,12 +1,28 @@
-# Asphalt 5 HD - PS Vita Port (v1.0) 🏎️💨
+# Asphalt 5 HD - PS Vita Port (v1.2.0) 🏎️💨
 
-**Asphalt 5** for PS Vita is out of beta. The game is fully playable from start to finish with
-physical controls, full audio and cutscene video.
+**Asphalt 5** for PS Vita is fully playable from start to finish with physical controls, full
+audio and cutscene video.
+
+### 🆕 What's new in v1.2.0
+Fixes for the issues reported on GitHub after v1.0 — thanks for the reports!
+* **The left analog stick now steers** (and moves Up/Down in menus), exactly like the D-Pad. The
+  stick was never switched to analog mode, so it always read as centered.
+* **No more crackling in the main menu and results screen.** The mixer no longer jumps the music
+  volume every time a UI sound starts or stops. Music volume fades are smooth, stopped sounds fade
+  out in ~5 ms instead of being cut mid-wave, and the limiter no longer flattens music peaks.
+  Mixing now runs at 44.1 kHz, an exact 2x of the game's 22 kHz sounds, for a cleaner sound. The
+  Sound Options menu no longer restarts the song on every frame.
+* **The "You Win / You Lose" banner can be skipped** with a tap, ❌, Start or ⭕. You no longer
+  have to wait for it to go away on its own.
+* **Post-race reporter video no longer freezes** for a couple of seconds at the start. Audio and
+  video packets are now read in time order.
+* **Smoother frame rate in races.** Diagnostic logging written to the memory card on every sound
+  start and stick movement caused frame hitches. It's gone from the hot paths.
 
 This port uses a custom Android wrapper (soLoader/FalsoJNI) to run the original ARMv6 Android
 executable natively on the Vita, fully hardware-accelerated via `vitaGL`.
 
-### 🔧 Fixed since the Beta
+### 🔧 Fixed in v1.0 (since the Beta)
 * **Nitro works on a single press.** Before, ❌ (Cross) often needed several presses unless you
   were also steering or braking. The engine only reads a nitro press during its 25 Hz game-logic
   step, and on the Vita some frames run no step at all, so the press got lost. It's now held
@@ -32,6 +48,7 @@ executable natively on the Vita, fully hardware-accelerated via `vitaGL`.
   automatically on a fresh install.
   * **Menus:** **D-Pad** or **Left Analog Stick** (Up/Down). **❌ (Cross)** selects, **⭕ (Circle)**
     goes back.
+  * **"You Win / You Lose" banner:** tap, **❌**, **Start** or **⭕** to skip it.
   * **Title screens:** any face button skips.
   * **Racing:**
     * **D-Pad Left/Right, L/R Triggers, or Left Analog Stick** to steer.
@@ -39,11 +56,11 @@ executable natively on the Vita, fully hardware-accelerated via `vitaGL`.
     * **🟥 (Square)** to brake / drift.
     * **Start** to pause.
     * **Select** to show / hide the on-screen brake & nitro icons.
-* **Custom audio engine.** A 32-bit fixed-point mixer with linear interpolation at 48 kHz. It
+* **Custom audio engine.** A 32-bit fixed-point mixer with linear interpolation at 44.1 kHz. It
   follows the engine's routing: looped engine and skid sounds track RPM live, music has a
   dedicated voice that SFX can't steal, and a soft limiter keeps busy scenes clean.
 * **Hardware-accelerated graphics** via `vitaGL`.
-* **Post-race flow.** Results screens advance with a tap or ❌. Held race inputs are released
+* **Post-race flow.** The win/lose banner and the results screens advance with a tap or ❌. Held race inputs are released
   cleanly at the state change.
 
 ### ⚠️ Known Issues

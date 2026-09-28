@@ -58,6 +58,12 @@ extern so_module so_mod;
 #define FAKE_IDX_MENU_TAP 5
 #define FAKE_COUNT 6
 
+// Left stick acts exactly like the D-pad (digital): past this many units
+// from center (0..255, center 128) it counts as a held direction.
+#define STICK_THRESHOLD 48
+#define STICK_NEG(v) ((int) (v) < 128 - STICK_THRESHOLD)
+#define STICK_POS(v) ((int) (v) > 128 + STICK_THRESHOLD)
+
 typedef struct {
     bool active;
     uint8_t vita_id;
@@ -65,6 +71,8 @@ typedef struct {
 } touch_slot;
 
 static touch_slot   s_slots[MAX_TOUCH_SLOTS];
+// A real finger went down during this input_poll() (see race_end_try_skip()).
+static bool          s_real_touch_pressed = false;
 static fn_touch_evt  s_pressed, s_moved, s_released;
 static fn_key_evt    s_key_down, s_key_up;
 static bool          s_circle_was_down = false;
@@ -83,6 +91,17 @@ void input_init(fn_touch_evt pressed, fn_touch_evt moved, fn_touch_evt released,
     memset(s_slots, 0, sizeof(s_slots));
 
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    // Without this the pad stays in the default digital mode and
+    // sceCtrlPeekBufferPositive() reports the sticks as centered (128)
+    // forever -- the left-stick steering and menu navigation below never
+    // fired (GitHub report: "Left Stick doesn't work for steering").
+    // dialog.c already re-applies the same mode after the IME closes.
+    // Both setters: the Ext one only configures the *Ext2 read functions,
+    // while sceCtrlPeekBufferPositive() (what poll_keys() uses) follows the
+    // plain one -- logs/asphalt5_079.log build set only Ext and the stick
+    // still did nothing.
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+    sceCtrlSetSamplingModeExt(SCE_CTRL_MODE_ANALOG_WIDE);
 
     if (!pressed || !moved || !released)
         l_warn("input: one or more nativeTouch* entry points missing, touch will not work.");
@@ -127,6 +146,7 @@ static void poll_touch(void * env, void * clazz) {
             s_slots[slot].x       = x;
             s_slots[slot].y       = y;
             seen[slot] = true;
+            s_real_touch_pressed = true;
             l_info("input: touch press (%d,%d) slot %d", x, y, slot);
             if (s_pressed)
                 s_pressed(env, clazz, x, y, slot);
@@ -308,6 +328,75 @@ static void input_release_all_fake(void *env, void *clazz) {
     s_fake_square_down = s_fake_start_down = s_fake_menu_tap_down = false;
 }
 
+/*
+ * "You Win / You Lose" banner right after the finish line: still GS_Run, with
+ * Scene's end-of-race phase (Scene+0x64328) at 1. Scene::Update() (pseudo-C
+ * case 1) leaves it when the GamePad key 0x10 is held, or on its own once the
+ * phase timer (Scene+0x64324) passes Game+0x418 (logic fps, 25) * 10 frames.
+ * GS_Run::Update() (.so+0xbaf80..0xbb01c) is what turns a tap into that key:
+ * `if (CTouchScreen::s_mouseCount > 0) press+release 0x10`, after ignoring
+ * the first 10 frames of the phase. On the Vita a tap never got the banner
+ * to go away (GitHub report: "cannot be tapped, you must wait for it"), so
+ * on a fresh tap / CROSS / START / CIRCLE we drive the exact same exit
+ * ourselves: jump the timer past the engine's own timeout (the path that is
+ * confirmed to work -- the banner does leave by itself) and press 0x10 like
+ * GS_Run does (phase 2 only listens to the key). Single-player only -- the
+ * multiplayer end-of-race sync has its own panel on top of this phase.
+ */
+#define GAME_OFF_GAMEPAD_MGR   0x1bc0
+#define GAME_OFF_SCENE         0x1bc8
+#define GAME_OFF_LOGIC_FPS     0x418
+#define GAME_OFF_MULTIPLAYER   0x5f64
+#define SCENE_OFF_END_TIMER    0x64324
+#define SCENE_OFF_END_PHASE    0x64328
+#define END_PHASE_INPUT_DELAY  10
+#define GAMEPAD_KEY_SKIP       0x10
+
+typedef void *(* fn_GetGamePad)(void *mgr, int idx);
+typedef void (* fn_GamePadKey)(void *pad, int key);
+
+static void race_end_try_skip(void) {
+    static void **p_game = NULL;
+    static fn_GetGamePad p_get_pad = NULL;
+    static fn_GamePadKey p_key_pressed = NULL, p_key_released = NULL;
+    if (!p_game) {
+        p_game = (void **) so_symbol(&so_mod, "g_pMainGameClass");
+        p_get_pad = (fn_GetGamePad) so_symbol(&so_mod, "_ZN14GamePadManager10GetGamePadEi");
+        p_key_pressed = (fn_GamePadKey) so_symbol(&so_mod, "_ZN7GamePad18KeyboardKeyPressedEi");
+        p_key_released = (fn_GamePadKey) so_symbol(&so_mod, "_ZN7GamePad19KeyboardKeyReleasedEi");
+    }
+    if (!p_game || !*p_game || !p_get_pad || !p_key_pressed || !p_key_released)
+        return;
+
+    uintptr_t game = (uintptr_t) *p_game;
+    if (*(uint8_t *) (game + GAME_OFF_MULTIPLAYER))
+        return;
+    uintptr_t scene = *(uintptr_t *) (game + GAME_OFF_SCENE);
+    if (!scene)
+        return;
+    int phase = *(int *) (scene + SCENE_OFF_END_PHASE);
+    if (phase != 1 && phase != 2)
+        return;
+    int *timer = (int *) (scene + SCENE_OFF_END_TIMER);
+    if (*timer < END_PHASE_INPUT_DELAY)
+        return; // same grace period the engine gives itself
+
+    if (phase == 1) {
+        int limit = *(int *) (game + GAME_OFF_LOGIC_FPS) * 10;
+        if (limit > 0 && *timer <= limit)
+            *timer = limit + 1;
+    }
+    void *mgr = *(void **) (game + GAME_OFF_GAMEPAD_MGR);
+    void *pad = mgr ? p_get_pad(mgr, 0) : NULL;
+    if (pad) {
+        p_key_pressed(pad, GAMEPAD_KEY_SKIP);
+        p_key_released(pad, GAMEPAD_KEY_SKIP);
+    }
+    l_info("input: skipping end-of-race banner (phase %d)", phase);
+}
+
+static bool s_skip_btn_was_down = false;
+
 static void *s_prev_vtable = (void*)-1; // -1: never logged yet, distinct from a real NULL/unknown
 
 static void poll_keys(void * env, void * clazz) {
@@ -338,8 +427,8 @@ static void poll_keys(void * env, void * clazz) {
         // Left analog stick steers too (deadzone matches the menu's pad.ly
         // threshold below) -- the D-pad/L/R mapping alone left the stick
         // completely unused for driving.
-        bool left_down = (pad.buttons & SCE_CTRL_LEFT) != 0 || (pad.buttons & SCE_CTRL_LTRIGGER) != 0 || pad.lx < 64;
-        bool right_down = (pad.buttons & SCE_CTRL_RIGHT) != 0 || (pad.buttons & SCE_CTRL_RTRIGGER) != 0 || pad.lx > 192;
+        bool left_down = (pad.buttons & SCE_CTRL_LEFT) != 0 || (pad.buttons & SCE_CTRL_LTRIGGER) != 0 || STICK_NEG(pad.lx);
+        bool right_down = (pad.buttons & SCE_CTRL_RIGHT) != 0 || (pad.buttons & SCE_CTRL_RTRIGGER) != 0 || STICK_POS(pad.lx);
         bool cross_down = (pad.buttons & SCE_CTRL_CROSS) != 0;
         bool square_down = (pad.buttons & SCE_CTRL_SQUARE) != 0;
         bool start_down = (pad.buttons & SCE_CTRL_START) != 0;
@@ -370,6 +459,11 @@ static void poll_keys(void * env, void * clazz) {
         s_fake_square_down = square_down;
         s_fake_start_down = start_down;
 
+        bool skip_btn_down = (pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_START | SCE_CTRL_CIRCLE)) != 0;
+        if (s_real_touch_pressed || (skip_btn_down && !s_skip_btn_was_down))
+            race_end_try_skip();
+        s_skip_btn_was_down = skip_btn_down;
+
     } else if (state == APP_STATE_TITLE) {
         bool any_down = (pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE | SCE_CTRL_START)) != 0;
         fake_touch_set(env, clazz, FAKE_IDX_START, any_down, 400, 240);
@@ -380,8 +474,8 @@ static void poll_keys(void * env, void * clazz) {
         // GS_RaceSummary, whose phase-1 gate only watches s_mouseCount, i.e. a
         // fresh touch; key 23 alone can never advance it). So CROSS sends BOTH
         // a center tap (advances the gate) and DPAD_CENTER (for later nav).
-        bool up_down = (pad.buttons & SCE_CTRL_UP) != 0 || pad.ly < 64;
-        bool down_down = (pad.buttons & SCE_CTRL_DOWN) != 0 || pad.ly > 192;
+        bool up_down = (pad.buttons & SCE_CTRL_UP) != 0 || STICK_NEG(pad.ly);
+        bool down_down = (pad.buttons & SCE_CTRL_DOWN) != 0 || STICK_POS(pad.ly);
         bool cross_down = (pad.buttons & SCE_CTRL_CROSS) != 0;
 
         #define DISPATCH_KEY(btn_state, is_down, keycode) \
@@ -414,6 +508,7 @@ static void poll_keys(void * env, void * clazz) {
 }
 
 void input_poll(void * env, void * clazz) {
+    s_real_touch_pressed = false;
     poll_touch(env, clazz);
     poll_keys(env, clazz);
 }

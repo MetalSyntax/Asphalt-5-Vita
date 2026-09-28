@@ -670,6 +670,8 @@ static bool mp4_open(const char *path, Mp4File *mp4) {
 // Next packet in file order across both tracks (whichever track's next
 // sample sits at the lower file offset), matching how the file is actually
 // interleaved -- reads never jump backwards. Returns false at EOF on both.
+#define MP4_AUDIO_LEAD_US 500000
+
 static bool mp4_next_packet(Mp4File *mp4, AVPacket *pkt, int *stream_index) {
     Mp4Track *v = &mp4->track[MP4_STREAM_VIDEO];
     Mp4Track *a = &mp4->track[MP4_STREAM_AUDIO];
@@ -678,7 +680,26 @@ static bool mp4_next_packet(Mp4File *mp4, AVPacket *pkt, int *stream_index) {
     if (!v_left && !a_left)
         return false;
 
-    bool take_video = (v_left && a_left) ? (v->samples[v->next].offset <= a->samples[a->next].offset) : v_left;
+    /*
+     * Pick by timestamp, keeping audio up to MP4_AUDIO_LEAD_US ahead, rather
+     * than by file offset. This demuxer seeks per sample anyway, so file
+     * order buys nothing -- and it deadlocked: Reporter_Music_A101_H264.mp4
+     * (post-race, logs/asphalt5_079.log) stores long runs of video ahead of
+     * its audio. The decode thread (which also demuxes) filled the 3-slot
+     * frame ring and blocked in ring_push(); the present loop waits on the
+     * audio clock; the audio thread starved for packets still sitting behind
+     * that video -- frozen picture until the 2s stall watchdog fell back to
+     * the wall clock. With audio always demuxed first, the audio queue
+     * (AUDIO_PKT_QUEUE_CAP) is never empty while video waits.
+     */
+    bool take_video;
+    if (v_left && a_left) {
+        int64_t v_us = v->samples[v->next].dts * 1000000LL / (int64_t) v->timescale;
+        int64_t a_us = a->samples[a->next].dts * 1000000LL / (int64_t) a->timescale;
+        take_video = a_us > v_us + MP4_AUDIO_LEAD_US;
+    } else {
+        take_video = v_left;
+    }
 
     Mp4Track *t = take_video ? v : a;
     Mp4Sample *s = &t->samples[t->next++];

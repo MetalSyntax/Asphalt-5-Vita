@@ -2393,3 +2393,87 @@ está en falso.
 Confirmado por el usuario en consola: nitro con un solo toque, el skid ya no queda pegado y no
 reaparece el loop ambiental molesto. `RELEASE_BETA.md` pasa a llamarse `RELEASE.md` (v1.0) y el
 README se actualizó con todo lo corregido desde la beta.
+
+### Issues de GitHub post-v1.0 (crackling en menú/resultados, banner You Win/Lose, stick izquierdo)
+
+**Stick izquierdo -- CAUSA CONFIRMADA EN CÓDIGO:** nunca se llamaba `sceCtrlSetSamplingModeExt()`
+fuera de `dialog.c` (solo después del IME), así que el pad quedaba en modo digital y
+`pad.lx/ly` valían 128 siempre. El mapeo de `input.c` (`lx < 64` / `lx > 192`) era código muerto.
+**Fix:** `input_init()` activa `SCE_CTRL_MODE_ANALOG_WIDE`. Arregla también la navegación de menús
+con el stick (`pad.ly`).
+
+**Crackling en menú y resultados -- causa probable (no medida en consola):** el mezclador aplicaba
+`0.703/sqrt(voces activas)` como un escalón al inicio de cada bloque de 1024 muestras. Cada sonido corto
+de UI (clics del menú, el conteo de la pantalla de resultados) que arrancaba o terminaba cambiaba el
+nivel de la música ~30% de golpe, un clic por sonido. En carrera la cantidad de voces casi no cambia,
+y por eso solo pasaba en los menús. Se sumaban otras dos fuentes: `setVolumeBig` saltaba el volumen de
+la música por frame (fades del motor = ruido "zipper") y todos los stops cortaban la onda en seco.
+**Fix (`source/audio.cpp`):** la compensación se desliza por muestra (constante de tiempo de ~10 ms) y
+solo cuenta voces audibles (los loops ambientales a volumen 0 ya no bajan el resto). `tanh` se
+reemplazó por un limitador lineal hasta 0.5 con rodilla suave. `setVolumeBig` ahora hace una rampa
+de 1024 frames, los stops hacen un fade de 256 frames (`voice_release`, la voz queda "no sonando"
+para el motor al instante) y la música arranca con una rampa de ataque.
+
+**Banner You Win/Lose no responde al toque -- causa exacta NO confirmada:** es `GS_Run` con la fase de
+fin de carrera de Scene (`Scene+0x64328`) = 1. `Scene::Update` sale de esa fase con la tecla 0x10
+sostenida o por timeout (`Scene+0x64324 > Game+0x418 * 10`, o sea 250 frames). El timeout es lo
+que el usuario ve funcionar. `GS_Run::Update` (`.so+0xbaf80..0xbb01c`) convierte un toque
+(`s_mouseCount > 0`) en 0x10. El camino se ve bien en pseudo-C y en disasm, y no hay ningún log
+con un fin de carrera para ver dónde se pierde el toque.
+**Fix (`source/input.c`, `race_end_try_skip`):** durante `APP_STATE_INGAME`, un toque real nuevo o
+el flanco de CROSS/START/CIRCLE, con la fase en 1 o 2 y pasados los 10 frames de gracia del motor,
+lleva el timer más allá del timeout (el mismo camino que sale solo) y además presiona y suelta 0x10
+como hace `GS_Run`. Solo en single-player. Loguea `input: skipping end-of-race banner (phase N)`.
+
+**Verificado:** compila limpio. **Pendiente en consola:** (1) el stick dobla, (2) no hay crackling en
+menú/resultados, (3) tocar o apretar X quita el banner. Si (3) falla, buscar la línea de skip en
+el log.
+
+### Sesión log 079 -- banner CONFIRMADO; stick, audio de menú y video post-carrera
+
+**Banner You Win/Lose -- CONFIRMADO EN CONSOLA:** `input: skipping end-of-race banner (phase 1)` a los
+375.76 s, y se salta con CROSS sin esperar.
+
+**Stick izquierdo, todavía sin funcionar:** en ese build solo se llamaba `sceCtrlSetSamplingModeExt()`.
+Ahora `input_init()` llama también `sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE)`, que es el modo
+que usa `sceCtrlPeekBufferPositive()`. El umbral pasa a ±48 alrededor de 128 (`STICK_THRESHOLD`) y el
+stick se comporta igual que la cruceta. **Diagnóstico agregado:** `input: left stick deflected/centered
+(lx=.. ly=..)`. Si en el próximo log no aparece al mover el stick, el dato analógico no está llegando.
+
+**Audio de menú:** en el menú principal suena **solo** la música (sndId 0, 22050 Hz mono), así que la
+causa no es el mezclado entre voces. Se corrigieron tres cosas:
+- El limitador del turno anterior tenía la rodilla en 0.5, por debajo del 0.703 de headroom de una
+  voz sola, y achataba cada pico de la música. Ahora la rodilla está en 0.8.
+- El mezclado a 48 kHz daba un paso de remuestreo de 0.459..., con la fase de interpolación
+  variando (con fracción de 8 bits). Ahora se mezcla a 44100 por el puerto BGM (paso exacto de 1/2),
+  con fracción de 14 bits. Si el puerto BGM falla, se vuelve a MAIN/48000.
+- `GS_SoundOptionsControlMenu` llama `playSoundBig(1)` una vez por frame (24 veces en 0.5 s) y cada
+  llamada reiniciaba la canción. Ahora, si esa canción ya está sonando, solo se actualizan el volumen
+  y el loop.
+
+**Video del reportero post-carrera congelado ~2 s -- CAUSA CONFIRMADA EN LOG + CÓDIGO:**
+`Reporter_Music_A101_H264.mp4` → `video: audio clock stalled for 2s`. `mp4_next_packet()` demultiplexaba
+en orden de offset de archivo. Ese mp4 guarda tramos largos de video antes que su audio. El hilo de
+decode (que también demultiplexa) llenaba el ring de 3 frames y quedaba bloqueado en `ring_push()`; la
+presentación esperaba al reloj de audio; y el hilo de audio esperaba paquetes que estaban detrás de ese
+video. Resultado: un deadlock hasta que saltaba el watchdog. **Fix:** elegir el paquete por timestamp,
+con el audio hasta 500 ms adelantado (`MP4_AUDIO_LEAD_US`). El demuxer ya hacía seek por muestra, así
+que no cuesta E/S extra.
+
+**Verificado:** compila limpio. **Pendiente en consola:** el stick (con la línea de log), el audio del
+menú y que el video del reportero no se congele.
+
+### Sesión log 080 -- stick y audio CONFIRMADOS; bajones de FPS por logging síncrono
+
+**Confirmado en consola (reporte del usuario + `logs/asphalt5_080.log`):** el stick dobla
+(`input: left stick deflected (lx=56 ...)`) y el audio del menú y de resultados suena bien. El video del
+reportero todavía no se probó (hace falta ganar una carrera específica).
+
+**Bajones de FPS -- CAUSA CONFIRMADA EN LOG + CÓDIGO:** `logger.c` escribe cada línea a `ux0:` sin
+buffer (para que sobreviva un data abort), además de `sceClibPrintf` y UDP, desde el hilo que la emite.
+En el log, dos líneas consecutivas del mismo `poll_keys()` salen separadas por 10-13 ms, o sea ~1 frame
+por línea. En una sola carrera el hilo de render emitió ~200 `[audio] start` y 168 líneas del stick:
+segundos de tirones en total. **Fix:** se quitó el diagnóstico del stick (ya cumplió), y `[audio] start`
+quedó detrás de `AUDIO_TRACE_STARTS` (apagado por defecto).
+
+**Release v1.2.0:** README/RELEASE actualizados, `VITA_VERSION` pasa a 01.20.

@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Title%20ID-ASPHALT05-ff69b4.svg?style=flat-square" alt="Title ID ASPHALT05" />
   <img src="https://img.shields.io/badge/Engine-Gameloft%20Proprietary-brightgreen.svg?style=flat-square" alt="Engine" />
   <img src="https://img.shields.io/badge/Renderer-vitaGL%20%28GLES%201.1%29-orange.svg?style=flat-square" alt="Renderer" />
-  <img src="https://img.shields.io/badge/Status-Playable%20(v1.0)-success.svg?style=flat-square" alt="Status: Playable" />
+  <img src="https://img.shields.io/badge/Status-Playable%20(v1.2.0)-success.svg?style=flat-square" alt="Status: Playable" />
 </p>
 
 ---
@@ -27,14 +27,33 @@ dynamic loader (*soloader*) and an Android environment emulation layer (*FalsoJN
 with [vitaGL](https://github.com/Rinnegatamante/vitaGL) providing the GLES 1.1
 fixed-function rendering backend.
 
-### 🎮 Current Status: Playable (v1.0)
+### 🎮 Current Status: Playable (v1.2.0)
 
 The game **is fully playable from start to finish** with physical controls, full audio and
-cutscene video. This is the first non-beta release. See
+cutscene video. See
 [`port_progress.md`](port_progress.md) for the full bug-by-bug history, and
 [`RELEASE.md`](RELEASE.md) for the release notes.
 
-### 🔧 Fixed since the Beta
+### 🆕 Fixed in v1.2.0 (GitHub reports)
+
+- **Left analog stick steers** and navigates menus, exactly like the D-Pad. The pad was never put
+  in analog sampling mode (`sceCtrlSetSamplingMode`), so the stick always read as centered.
+- **No crackling in the main menu / results screen.** The mixer's `1/sqrt(N)` gain compensation
+  used to step every 21 ms as UI sounds started or ended. It now glides per sample, and silent
+  voices don't count. Music volume changes are ramped (the engine fades music once per frame),
+  stops fade out in ~5 ms, the soft limiter's knee moved above single-voice headroom, and mixing
+  runs at 44.1 kHz on the BGM port (exact 2x of the game's 22.05 kHz assets). The Sound Options
+  menu no longer restarts the song on every frame.
+- **"You Win / You Lose" banner is skippable** with a tap, Cross, Start or Circle. It drives the
+  same exit as the engine's own timeout.
+- **Post-race reporter video no longer freezes** at the start. The MP4 reader now interleaves by
+  timestamp (audio up to 500 ms ahead) instead of file offset, which used to deadlock the 3-frame
+  video ring against a starving audio thread.
+- **Fewer in-race frame hitches.** Every log line is an unbuffered memory-card write (~10 ms) on
+  the render thread. The per-sound-start and per-stick-movement diagnostic lines are removed (the
+  sound trace is still available with `-DAUDIO_TRACE_STARTS`).
+
+### 🔧 Fixed in v1.0 (since the Beta)
 
 - **Nitro fires on a single press** of Cross (or a tap on the icon), whether or not you're
   steering at the same time. The engine only registers a nitro press during a 25 Hz game-logic
@@ -67,11 +86,13 @@ cutscene video. This is the first non-beta release. See
 - **vitaGL Graphics Pipeline**: GLES 1.1 fixed-function rendering, with an internal
   800x480 offscreen FBO upscaled to the native 960x544 panel (menu layout still
   reports 800x480 to the engine so UI scaling stays correct).
-- **Audio**: Custom 32-bit fixed-point audio mixer with linear interpolation running on the `MAIN` audio port.
+- **Audio**: Custom 32-bit fixed-point audio mixer with linear interpolation, running at 44.1 kHz on the `BGM`
+  audio port (falls back to `MAIN` at 48 kHz).
   It honors the engine's loop/pitch/volume/stop commands: looped engine sounds track RPM via live pitch updates,
   long music tracks get a dedicated unstolen voice (mirroring the engine's `nativePlaySoundBig` path), one-shot
   SFX live in a 16-voice pool that prefers stealing one-shots over loops, and the master bus uses gain compensation
-  (`1/sqrt(N)`) plus a soft limiter instead of hard clipping.
+  (`1/sqrt(N)`, smoothed per sample) plus a soft limiter instead of hard clipping. Stops and volume changes are
+  ramped, so there are no clicks.
 - **Input**: Full physical button support! D-Pad/Analog stick for menus and steering, Cross for nitro, Square for
   brake, Start opens the pause/in-game menu, Circle is BACK in menus only. The router is state-aware
   (title / menu / in-race): synthetic touches share the same 2-slot allocator as real fingers so they can never
@@ -111,6 +132,7 @@ sensors, and it does **not** emulate a finger dragging across the screen. As a r
 | Start | Pause / in-game menu |
 | Select | Show / hide the on-screen brake & nitro icons (in-race) |
 | Circle | Back (menus only — not in-race, so it doesn't overlap with Start) |
+| Tap / Cross / Start / Circle | Skip the "You Win / You Lose" banner after the finish line |
 
 ### ⚠️ Known Issues
 
@@ -120,8 +142,9 @@ sensors, and it does **not** emulate a finger dragging across the screen. As a r
 - **Heavy tracks** may drop a few frames at busy moments.
 - **Video playback** needs the intro `.mp4` in `ux0:data/asphalt5/data/`. If it's missing, the
   video is skipped instantly instead of hanging.
-- If a sound ever seems off, grab a console log. Every new voice is logged as
-  `[audio] start sndId=...`, which identifies the exact sound.
+- If a sound ever seems off, build with `-DAUDIO_TRACE_STARTS` and grab a console log. Every new
+  voice is then logged as `[audio] start sndId=...`, which identifies the exact sound. It's off by
+  default because each log line costs a frame.
 
 ---
 
