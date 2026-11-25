@@ -1,19 +1,29 @@
-# ASPHALT 5 — PS Vita Port
-
-<p align="center">
-  <img src="extras/livearea/pic0.png" width="700" alt="Asphalt 5 PS Vita Banner" />
-</p>
+<h1 align="center">
+  <img src="extras/livearea/pic0.png" alt="Asphalt 5 PS Vita Banner" width="700"><br>
+  Asphalt 5 · PS Vita Port
+</h1>
 
 <p align="center">
   <b>Native port of Asphalt 5 HD (Gameloft) for PlayStation Vita and PlayStation TV.</b>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-PS%20Vita%20%7C%20PS%20TV-003791.svg?style=flat-square&logo=playstation" alt="Platform PS Vita" />
-  <img src="https://img.shields.io/badge/Title%20ID-ASPHALT05-ff69b4.svg?style=flat-square" alt="Title ID ASPHALT05" />
+  <img src="https://img.shields.io/badge/Platform-PS%20Vita%20%7C%20PS%20TV-003791.svg?style=flat-square&logo=playstation" alt="Platform" />
+  <img src="https://img.shields.io/badge/Origin-Android-3DDC84.svg?style=flat-square&logo=android" alt="Origin" />
+  <img src="https://img.shields.io/badge/Title%20ID-ASPHALT05-ff69b4.svg?style=flat-square" alt="Title ID" />
   <img src="https://img.shields.io/badge/Engine-Gameloft%20Proprietary-brightgreen.svg?style=flat-square" alt="Engine" />
   <img src="https://img.shields.io/badge/Renderer-vitaGL%20%28GLES%201.1%29-orange.svg?style=flat-square" alt="Renderer" />
-  <img src="https://img.shields.io/badge/Status-Playable%20(v1.2.0)-success.svg?style=flat-square" alt="Status: Playable" />
+  <img src="https://img.shields.io/badge/Status-Playable%20%28v1.2.0%29-success.svg?style=flat-square" alt="Status" />
+</p>
+
+<p align="center">
+  <a href="#-description">Description</a> •
+  <a href="#-features">Features</a> •
+  <a href="#-controls">Controls</a> •
+  <a href="#-installation">Installation</a> •
+  <a href="#-known-issues">Known Issues</a> •
+  <a href="#-building-from-source">Build</a> •
+  <a href="#-credits">Credits</a>
 </p>
 
 ---
@@ -27,12 +37,21 @@ dynamic loader (*soloader*) and an Android environment emulation layer (*FalsoJN
 with [vitaGL](https://github.com/Rinnegatamante/vitaGL) providing the GLES 1.1
 fixed-function rendering backend.
 
-### 🎮 Current Status: Playable (v1.2.0)
+---
 
-The game **is fully playable from start to finish** with physical controls, full audio and
-cutscene video. See
-[`port_progress.md`](port_progress.md) for the full bug-by-bug history, and
-[`RELEASE.md`](RELEASE.md) for the release notes.
+## 🎮 Status & Playability
+
+**Status: Playable (v1.2.0)** — the game is fully playable from start to finish on PS Vita with
+physical controls, full audio and cutscene video. See [`port_progress.md`](port_progress.md) for the
+full bug-by-bug history, and [`RELEASE.md`](RELEASE.md) for the release notes.
+
+- [x] **Native ARM execution**: `libasphalt5.so` runs directly on the Vita's CPU through the soloader. *Verified on console.*
+- [x] **Boots to title and main menu**: full JNI lifecycle bootstrap matching the Android `onSurfaceCreated()` order. *Verified on console.*
+- [x] **Graphics**: GLES 1.1 fixed-function rendering through vitaGL. *Verified on console.*
+- [x] **Touch & Controls**: physical buttons work through the "Touch Buttons" scheme (see [Controls](#-controls)).
+- [x] **Audio**: custom mixer with music and SFX.
+- [x] **Assets**: read from `ux0:data/asphalt5/`.
+- [ ] **Other control schemes**: Tilt to Steer and the drag-to-steer schemes do not work with physical controls.
 
 ### 🆕 Fixed in v1.2.0 (GitHub reports)
 
@@ -76,34 +95,55 @@ cutscene video. See
   720x432), Touch Buttons is the default control scheme on a fresh install, and Circle no longer
   duplicates Start's pause mid-race.
 
-### ✨ What Works
+---
 
-- **Native ARM Execution**: `libasphalt5.so` (armeabi/ARMv6) runs directly on the
-  Vita's CPU via the soloader, no interpretation/emulation of game code.
-- **Boots to Title + Main Menu**: Full JNI lifecycle bootstrap
-  (`nativeGetJNIEnv` → `GLResLoader`/`GLMediaPlayer` init → `Asphalt5_nativeInit` →
-  `Asphalt5Renderer_nativeInit`) matching the real Android `onSurfaceCreated()` order.
-- **vitaGL Graphics Pipeline**: GLES 1.1 fixed-function rendering, with an internal
-  800x480 offscreen FBO upscaled to the native 960x544 panel (menu layout still
-  reports 800x480 to the engine so UI scaling stays correct).
+## ✨ Features
+
+| Feature | Status | Notes |
+| :--- | :---: | :--- |
+| Boots to gameplay | ✅ | Boots to title and main menu, then races; the release notes state full playability from start to finish |
+| Graphics / renderer | ✅ | vitaGL GLES 1.1 fixed-function pipeline; internal 800x480 offscreen FBO upscaled to the 960x544 panel |
+| Audio & music | ✅ | 44.1 kHz mixer on the `BGM` port (falls back to `MAIN` at 48 kHz); music and SFX |
+| Video / cutscenes | ✅ | Intro and post-race reporter video; intro `.mp4` must be in `ux0:data/asphalt5/data/` |
+| Physical buttons | ✅ | Only with the "Touch Buttons" control scheme |
+| Analog sticks / camera | ✅ | Left stick steers and navigates menus (v1.2.0); no right-stick camera |
+| Touch screen | ✅ | Original Touch Buttons overlay; touch and physical controls can be mixed |
+| Button remapping / port menu | ➖ | No button remapping or port menu |
+| Save data | 🧪 | Game saves are kept by the game; not separately documented or tested |
+| Native trophies | ➖ | Not implemented |
+| Languages | ➖ | Not documented in this port |
+| Performance | 🟡 | Heavy tracks may drop a few frames at busy moments; no FPS measurement recorded |
+| Online / IAP / ads | ➖ | Not covered by the port notes |
+| PS TV | 🧪 | Listed in the platform badge; no separate PS TV test recorded |
+
+Legend: `✅ Working (verified on console) · 🧪 Implemented, not yet verified on console · 🟡 Partial · ❌ Not working · ➖ Not applicable · ❔ Not documented yet`
+
+### What works in detail
+
+- **Native ARM execution**: `libasphalt5.so` (armeabi/ARMv6) runs directly on the Vita's CPU via the
+  soloader, no interpretation/emulation of game code.
+- **Boots to Title + Main Menu**: Full JNI lifecycle bootstrap (`nativeGetJNIEnv` → `GLResLoader`/`GLMediaPlayer`
+  init → `Asphalt5_nativeInit` → `Asphalt5Renderer_nativeInit`) matching the real Android `onSurfaceCreated()` order.
+- **vitaGL Graphics Pipeline**: GLES 1.1 fixed-function rendering, with an internal 800x480 offscreen FBO
+  upscaled to the native 960x544 panel (menu layout still reports 800x480 to the engine so UI scaling stays correct).
 - **Audio**: Custom 32-bit fixed-point audio mixer with linear interpolation, running at 44.1 kHz on the `BGM`
-  audio port (falls back to `MAIN` at 48 kHz).
-  It honors the engine's loop/pitch/volume/stop commands: looped engine sounds track RPM via live pitch updates,
-  long music tracks get a dedicated unstolen voice (mirroring the engine's `nativePlaySoundBig` path), one-shot
-  SFX live in a 16-voice pool that prefers stealing one-shots over loops, and the master bus uses gain compensation
-  (`1/sqrt(N)`, smoothed per sample) plus a soft limiter instead of hard clipping. Stops and volume changes are
-  ramped, so there are no clicks.
-- **Input**: Full physical button support! D-Pad/Analog stick for menus and steering, Cross for nitro, Square for
+  audio port (falls back to `MAIN` at 48 kHz). It honors the engine's loop/pitch/volume/stop commands: looped
+  engine sounds track RPM via live pitch updates, long music tracks get a dedicated unstolen voice (mirroring the
+  engine's `nativePlaySoundBig` path), one-shot SFX live in a 16-voice pool that prefers stealing one-shots over
+  loops, and the master bus uses gain compensation (`1/sqrt(N)`, smoothed per sample) plus a soft limiter instead
+  of hard clipping. Stops and volume changes are ramped, so there are no clicks.
+- **Input**: Full physical button support. D-Pad/Analog stick for menus and steering, Cross for nitro, Square for
   brake, Start opens the pause/in-game menu, Circle is BACK in menus only. The router is state-aware
   (title / menu / in-race): synthetic touches share the same 2-slot allocator as real fingers so they can never
   collide, held buttons are cleanly released on state transitions (no stuck "ghost" fingers after a race), and on
   post-race results screens Cross sends both a center-tap (which is what those screens actually listen for) and
-  DPAD_CENTER. **Physical controls only work with the "Touch Buttons" control scheme** — see
-  [Controls](#-controls) below.
-- **Assets from `ux0:`**: Resource loader reads game assets/chunks from `ux0:data/asphalt5/`
-  with an LRU cache to reduce SD card stutter.
+  DPAD_CENTER. **Physical controls only work with the "Touch Buttons" control scheme** — see [Controls](#-controls).
+- **Assets from `ux0:`**: Resource loader reads game assets/chunks from `ux0:data/asphalt5/` with an LRU cache
+  to reduce SD card stutter.
 
-### 🕹️ Controls
+---
+
+## 🎯 Controls
 
 The original game has **four** selectable control schemes in its in-game options menu (Options →
 Controls): **Touch Buttons**, **Tilt to Steer**, and two touch-drag variants. This port's physical
@@ -134,18 +174,6 @@ sensors, and it does **not** emulate a finger dragging across the screen. As a r
 | Circle | Back (menus only — not in-race, so it doesn't overlap with Start) |
 | Tap / Cross / Start / Circle | Skip the "You Win / You Lose" banner after the finish line |
 
-### ⚠️ Known Issues
-
-- **Only the Touch Buttons control scheme** works with physical controls (see
-  [Controls](#-controls)).
-- **Manual standby** with the power button (sleep/resume mid-game) is untested. Idling is safe.
-- **Heavy tracks** may drop a few frames at busy moments.
-- **Video playback** needs the intro `.mp4` in `ux0:data/asphalt5/data/`. If it's missing, the
-  video is skipped instantly instead of hanging.
-- If a sound ever seems off, build with `-DAUDIO_TRACE_STARTS` and grab a console log. Every new
-  voice is then logged as `[audio] start sndId=...`, which identifies the exact sound. It's off by
-  default because each log line costs a frame.
-
 ---
 
 ## 📋 Prerequisites
@@ -164,7 +192,7 @@ To run this port on your PS Vita or PS TV, you will need:
 
 ---
 
-## 📦 Installation Instructions
+## 📦 Installation
 
 1. Install the `asphalt5.vpk` file on your console using **VitaShell**.
 2. On your PC, place `Asphalt-5-HD-v3.4.1.apk` in the project root (or extract it
@@ -187,7 +215,22 @@ ux0:data/asphalt5/
 
 ---
 
-## 🛠️ Building from Source
+## 🐛 Known Issues
+
+- **Only the Touch Buttons control scheme** works with physical controls (see [Controls](#-controls)).
+- **Manual standby** with the power button (sleep/resume mid-game) is untested. Idling is safe.
+- **Heavy tracks** may drop a few frames at busy moments.
+- **Video playback** needs the intro `.mp4` in `ux0:data/asphalt5/data/`. If it's missing, the
+  video is skipped instantly instead of hanging.
+- If a sound ever seems off, build with `-DAUDIO_TRACE_STARTS` and grab a console log. Every new
+  voice is then logged as `[audio] start sndId=...`, which identifies the exact sound. It's off by
+  default because each log line costs a frame.
+- **Logs** are written to `ux0:data/asphalt5/logs/` (`asphalt5_NNN.log`). Crash dumps (`.psp2dmp`) are
+  written by the system to `ux0:data/`, not to the game folder.
+
+---
+
+## 🔨 Building from Source
 
 This port does **not** keep a local copy of `porting_tools/` — all build, deploy,
 log, LiveArea, and crash-dump workflows are handled by **psvita-port-toolkit**, a
@@ -211,7 +254,7 @@ crash-dump parsing), use **psvita-port-toolkit** instead of raw `cmake`/`make`.
 
 ---
 
-## 🏗️ Project Structure
+## 📁 Project Structure
 
 - `source/`: Native C/C++ loader (lifecycle, GLES rendering, audio, input, JNI
   resource loader, video).
@@ -221,10 +264,11 @@ crash-dump parsing), use **psvita-port-toolkit** instead of raw `cmake`/`make`.
   `template.xml`), plus `cpuinfo`/`meminfo` and debug scripts.
 - `PORTING_PLAN.md`: Living plan — engine findings, JNI export table, checklist.
 - `port_progress.md`: Bug-by-bug diagnosis log, one confirmed bug at a time.
+- `RELEASE.md`: Release notes.
 
 ---
 
-## ⚖️ Disclaimer
+## 📜 Disclaimer
 
 **Asphalt 5** is a registered trademark of Gameloft. The work presented in this
 repository is not "official" or produced or sanctioned by Gameloft or any other
@@ -259,7 +303,7 @@ This project is **free** and will stay free. If you enjoy it, a tip from **$1** 
 
 ---
 
-## 👥 Credits and Acknowledgements
+## 👥 Credits
 
 - **Gameloft**: Original developers of Asphalt 5.
 - **TheFloW**: For `so_util`, `kubridge`, `FdFix`, and foundational techniques for
@@ -270,7 +314,8 @@ This project is **free** and will stay free. If you enjoy it, a tip from **$1** 
 
 ---
 
-## License
+## 📄 License
 
 This software may be modified and distributed under the terms of the MIT license.
-See the [LICENSE](LICENSE) file for details.
+See the [LICENSE](LICENSE) file for details. vitaGL is a separate library (not included in this
+repository) licensed under LGPL-3.0.
