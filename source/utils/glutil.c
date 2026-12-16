@@ -301,12 +301,18 @@ static void gl_blit_downsample_to_screen() {
     glViewport(old_vp[0], old_vp[1], old_vp[2], old_vp[3]);
 }
 
+#include "vita_menu.h"
+
 void gl_swap() {
     if (s_ds_fbo) {
         gl_blit_downsample_to_screen();
+        vita_menu_render();
+        vita_menu_mark_stable();
         vglSwapBuffers(GL_FALSE);
         glBindFramebuffer(GL_FRAMEBUFFER, s_ds_fbo);
     } else {
+        vita_menu_render();
+        vita_menu_mark_stable();
         vglSwapBuffers(GL_FALSE);
     }
 }

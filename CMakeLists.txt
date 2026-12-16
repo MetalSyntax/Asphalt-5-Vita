@@ -14,7 +14,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 set(VITA_APP_NAME "Asphalt 5")
 set(VITA_TITLEID "ASPHALT05")
 set(VITA_VPKNAME "asphalt5")
-set(VITA_VERSION "01.20")
+set(VITA_VERSION "01.30")
 set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
 # Optional: used for "send" and "dump" targets
@@ -122,6 +122,7 @@ add_executable(${CMAKE_PROJECT_NAME}
                source/jni_lifecycle.c
                source/audio.cpp
                source/input.c
+               source/port_menu.c
                source/generated_jni_stubs.c
                source/utils/utils.c
                source/patch.c
@@ -191,6 +192,23 @@ set_target_properties(vitaGL PROPERTIES
                       INTERFACE_INCLUDE_DIRECTORIES ${VITAGL_DIR}/source)
 add_dependencies(${CMAKE_PROJECT_NAME} vitaGL_build)
 
+# vita_extras_menu: central module, auto-updated from GitHub.
+# A local sibling checkout (../menu-extras-vita) wins when present;
+# otherwise FetchContent clones `main` at configure time.
+if(NOT DEFINED VITA_EXTRAS_MENU_GIT_TAG)
+    set(VITA_EXTRAS_MENU_GIT_TAG main)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../menu-extras-vita/CMakeLists.txt")
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../menu-extras-vita" vita_extras_menu)
+else()
+    include(FetchContent)
+    FetchContent_Declare(vita_extras_menu
+        GIT_REPOSITORY https://github.com/MetalSyntax/menu-extras-vita.git
+        GIT_TAG ${VITA_EXTRAS_MENU_GIT_TAG})
+    FetchContent_MakeAvailable(vita_extras_menu)
+endif()
+target_include_directories(vita_extras_menu BEFORE PRIVATE ${VITAGL_DIR}/source)
+
 target_include_directories(${CMAKE_PROJECT_NAME} SYSTEM
                            PUBLIC ${CMAKE_SOURCE_DIR}/lib
                            )
@@ -202,6 +220,7 @@ target_include_directories(${CMAKE_PROJECT_NAME}
 target_link_libraries(${CMAKE_PROJECT_NAME}
                       -Wl,--whole-archive pthread -Wl,--no-whole-archive
                       stdc++
+                      vita_extras_menu
                       vitaGL
                       vitashark
                       SceShaccCgExt
@@ -255,6 +274,39 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
                       mp3lame
                       )
 
+# --- Slimmer VPK: quantize the packaged manual pages at build time ---
+# The 960x544 RGB screenshots in extras/manual/ are ~200 KB each and the
+# VPK carries 18 entries of them (en x3 dirs, es, pt x2 dirs), so they
+# outweigh eboot.bin 2:1. Nothing in the repo is touched: pngquant writes
+# 256-colour copies under build/manual_opt/ (PSNR ~43 dB, ~50 KB/page)
+# and those are what gets packaged. Without pngquant the originals are
+# packaged as-is.
+find_program(VITA_PNGQUANT pngquant)
+set(MANUAL_SRC_EN ${CMAKE_SOURCE_DIR}/extras/manual/en)
+set(MANUAL_SRC_ES ${CMAKE_SOURCE_DIR}/extras/manual/es)
+set(MANUAL_SRC_PT ${CMAKE_SOURCE_DIR}/extras/manual/pt)
+if(VITA_PNGQUANT)
+    set(MANUAL_OPT_DIR ${CMAKE_BINARY_DIR}/manual_opt)
+    set(_manual_opt_files "")
+    foreach(lang en es pt)
+        foreach(page 001 002 003)
+            set(_src ${CMAKE_SOURCE_DIR}/extras/manual/${lang}/${page}.png)
+            set(_dst ${MANUAL_OPT_DIR}/${lang}/${page}.png)
+            add_custom_command(OUTPUT ${_dst}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${MANUAL_OPT_DIR}/${lang}
+                COMMAND ${VITA_PNGQUANT} --quality=80-95 --speed 1 --force --output ${_dst} ${_src}
+                DEPENDS ${_src}
+                COMMENT "Quantize manual ${lang}/${page}.png for VPK"
+                VERBATIM)
+            list(APPEND _manual_opt_files ${_dst})
+        endforeach()
+    endforeach()
+    add_custom_target(manual_opt DEPENDS ${_manual_opt_files})
+    set(MANUAL_SRC_EN ${MANUAL_OPT_DIR}/en)
+    set(MANUAL_SRC_ES ${MANUAL_OPT_DIR}/es)
+    set(MANUAL_SRC_PT ${MANUAL_OPT_DIR}/pt)
+endif()
+
 vita_create_self(eboot.bin ${CMAKE_PROJECT_NAME} UNSAFE NOASLR)
 vita_create_vpk(${VITA_VPKNAME}.vpk ${VITA_TITLEID} eboot.bin
                 VERSION ${VITA_VERSION}
@@ -262,11 +314,32 @@ vita_create_vpk(${VITA_VPKNAME}.vpk ${VITA_TITLEID} eboot.bin
                 FILE ${CMAKE_SOURCE_DIR}/extras/cpuinfo cpuinfo
                 ${CMAKE_SOURCE_DIR}/extras/meminfo meminfo
                 ${CMAKE_SOURCE_DIR}/extras/livearea/icon0.png sce_sys/icon0.png
-                ${CMAKE_SOURCE_DIR}/extras/livearea/pic0.png sce_sys/pic0.png
                 ${CMAKE_SOURCE_DIR}/extras/livearea/startup.png sce_sys/livearea/contents/startup.png
                 ${CMAKE_SOURCE_DIR}/extras/livearea/bg0.png sce_sys/livearea/contents/bg0.png
                 ${CMAKE_SOURCE_DIR}/extras/livearea/template.xml sce_sys/livearea/contents/template.xml
+                ${MANUAL_SRC_EN}/001.png sce_sys/manual/001.png
+                ${MANUAL_SRC_EN}/002.png sce_sys/manual/002.png
+                ${MANUAL_SRC_EN}/003.png sce_sys/manual/003.png
+                ${MANUAL_SRC_EN}/001.png sce_sys/manual/01/001.png
+                ${MANUAL_SRC_EN}/002.png sce_sys/manual/01/002.png
+                ${MANUAL_SRC_EN}/003.png sce_sys/manual/01/003.png
+                ${MANUAL_SRC_EN}/001.png sce_sys/manual/18/001.png
+                ${MANUAL_SRC_EN}/002.png sce_sys/manual/18/002.png
+                ${MANUAL_SRC_EN}/003.png sce_sys/manual/18/003.png
+                ${MANUAL_SRC_ES}/001.png sce_sys/manual/03/001.png
+                ${MANUAL_SRC_ES}/002.png sce_sys/manual/03/002.png
+                ${MANUAL_SRC_ES}/003.png sce_sys/manual/03/003.png
+                ${MANUAL_SRC_PT}/001.png sce_sys/manual/07/001.png
+                ${MANUAL_SRC_PT}/002.png sce_sys/manual/07/002.png
+                ${MANUAL_SRC_PT}/003.png sce_sys/manual/07/003.png
+                ${MANUAL_SRC_PT}/001.png sce_sys/manual/17/001.png
+                ${MANUAL_SRC_PT}/002.png sce_sys/manual/17/002.png
+                ${MANUAL_SRC_PT}/003.png sce_sys/manual/17/003.png
                 )
+
+if(VITA_PNGQUANT)
+    add_dependencies(${VITA_VPKNAME}.vpk-vpk manual_opt)
+endif()
 
 add_custom_target(send
                   COMMAND echo destroy | nc ${PSVITAIP} 1338

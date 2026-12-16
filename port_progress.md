@@ -2477,3 +2477,186 @@ segundos de tirones en total. **Fix:** se quitó el diagnóstico del stick (ya c
 quedó detrás de `AUDIO_TRACE_STARTS` (apagado por defecto).
 
 **Release v1.2.0:** README/RELEASE actualizados, `VITA_VERSION` pasa a 01.20.
+
+### Navegación de menús con controles físicos: cursor-dedo virtual (toque sostenido)
+
+**Pedido:** navegar menú y opciones sin tocar la pantalla, estilo Carnivores
+(selector externo + toque sintético sostenido: la opción no se entra hasta
+presionar CROSS).
+
+**Por qué no alcanzaba el mapeo anterior:** en menús se mandaban keycodes
+DPAD (19/20/23) por `nativeSetOnKeyDown`, pero `Game::InputKeyBoard` solo
+reenvía teclas al GamePad si el esquema de control guardado vale 2; con
+cualquier otro esquema el keydown se descarta (keycode 4/82 = BACK es lo
+único que siempre pasa). La UI de menús de Gameloft es táctil: el camino
+que de verdad la mueve es `CTouchScreen` vía los eventos de toque.
+
+**Fix (`source/input.c`, truco de Carnivores adaptado):** cursor-dedo
+virtual en menús/título, en el espacio 800x480 del motor.
+
+- D-pad: pasos de 22 px con repeat (380 ms inicial, 110 ms entre pasos);
+  stick izquierdo: velocidad proporcional tras la deadzone del menú Vita.
+- Mover el cursor NO toca nada. CROSS sostenido = dedo apoyado en el
+  cursor (`nativeTouchPressed`, y `nativeTouchMoved` si el cursor se mueve
+  con CROSS apretado, para arrastrar sliders/carroseles); soltar CROSS =
+  `nativeTouchReleased` en el mismo punto. En el título confirman también
+  Cuadrado/Triángulo/Start (tap-anywhere).
+- Un toque real de pantalla esconde el cursor y levanta el dedo sintético;
+  al entrar/salir de carrera se limpia todo (sin dedos fantasma).
+- Se conservan los keycodes DPAD 19-23 (incluye LEFT/RIGHT, que antes no
+  se mandaban) por si alguna pantalla sí escucha GamePad.
+- El cursor se dibuja en `gl_swap()` (`gl_draw_menu_cursor()` en
+  `source/utils/glutil.c`): brackets de esquina + punto central sobre el
+  framebuffer real 960x544, amarillo/translúcido mientras CROSS está
+  apretado; save/restore completo del estado GL, mismo patrón que
+  `vita_menu_render()`.
+
+**Verificado:** compila limpio (build incremental en `build/`, sin
+warnings) y eboot desplegado por FTP. **Pendiente en consola:** recorrer
+menú principal, opciones (sliders), selección de auto/pista y diálogos 
+confirmar que CROSS entra a la opción y que el cursor no queda pegado al
+cambiar de pantalla.
+
+### Navegación nativa gxMenu (reemplaza al cursor-dedo virtual)
+
+**Pedido:** sin puntero libre: que el selector quede fijo sobre las
+opciones y se navegue con la cruceta como en un juego nativo, con la
+animación del propio motor para saber dónde está el foco y CROSS para
+entrar.
+
+**Hallazgo (confirmado en el pseudo-C, `out_ghidra.c`):** los menús
+`GS_*` derivan de `gxMenu`, que ya trae foco propio: índice seleccionado
+en `gxMenu+0x78`, `OnMenuUp/Down` con wrap que saltan ítems
+deshabilitados, y `RenderItem` pinta el frame "seleccionado" del ítem con
+foco. `gxMenu::Update()` lee la máscara de borde del GamePad
+(`GamePadManager+8`): bit `8`=Up, `4`=Down, `1/2`=Left/Right (stubs
+vacíos en la base, sin overrides en las subclases), `0x100`=confirmar
+(`DoAction` sobre el ítem seleccionado). Ningún keycode Android produce
+`0x100` en `Game::GetKeyMask` y en el esquema forzado (modo 0)
+`InputKeyBoard` descarta el resto, por eso nunca se activó.
+
+**Fix (`source/input.c`):** en pantallas `gxMenu`, D-pad (y stick
+izquierdo como digital, si está activado en el menú Vita) mueve el foco
+del motor y CROSS confirma, alimentando bordes directo a
+`GamePad::KeyboardKeyPressed/Released` (mismos símbolos que ya usaba
+`race_end_try_skip`). Direcciones con repeat (380 ms / 110 ms); CROSS sin
+repeat (un press = un confirm). Sin dedo sintético y sin overlay: el
+único indicador es el highlight del propio motor. Al cambiar de pantalla
+o abrir el menú Vita se liberan los bits (sin teclas pegadas).
+
+**Excepciones sin foco nativo** (no derivan de `gxMenu`, detectadas por
+vtable en `get_current_app_state()`): `CPanel` (diálogos Sí/No) conserva
+tap sintético con Left/Right para elegir botón y CROSS para tocar
+(coordenadas estimadas 270/530, y=300 en 800x480 — a refinar con
+captura); `GS_LoadMainMenu`/`GS_LoadGame`/`GS_RaceSummary`/
+`GS_EndRaceScreen` y el título siguen con tap al centro mantenido.
+Círculo sigue siendo BACK (keycode 4) en todas.
+
+**Verificado en consola (primera pasada):** el menú de pausa funciona
+nativo perfecto (arriba/abajo + CROSS para volver al menú principal).
+En `GS_MainMenu` la columna derecha nunca se marcaba: `RenderBar`
+resalta desde `gxMenu+0x7c` (campo que solo escribe `DoBarAction` al
+confirmar), no desde `+0x78` como la izquierda; Up/Down sí recorría los
+ids 0-4 pero sin pintar nada.
+
+**Segunda pasada -- navegación espacial en `GS_MainMenu`:**
+ids reales (tablas `mainMenuBarItems`/`mainMenuItems` del .so): derecha
+0 Carrera Simple, 1 Historia, 2 Opciones, 3 Consigue juegos, 4 Multijug;
+centro 5 Carrera ráp.; izquierda 7 GameLoft LIVE, 6 Información,
+8 SALIR. En esta pantalla no se mandan bits de dirección: se mantiene la
+selección propia y se escribe en el state cada frame vía
+`GS_MainMenu::SetSelectedItem` (+0x78) y poke directo de +0x7c para el
+resalte de la barra. En el frame del CROSS se limpia +0x7c a -1 antes del
+borde 0x100, si no `DoBarAction` ve +0x7c==id y retorna sin ejecutar.
+Movimiento: arranca en la derecha (id 0); Izquierda derecha->5->8;
+Derecha izquierda->5->derecha (último ítem de barra); Arriba/Abajo dentro
+de cada columna con tope en los extremos (desde Salir: Info, GameLoft).
+
+**Verificado:** compila limpio (sin warnings) y genera `build/asphalt5.vpk`.
+**Pendiente en consola:** que el foco arranque visible en el menú
+principal, que Up/Down recorran las opciones, que CROSS entre, y
+(tercera pasada) navegación genérica en el resto de los `GS_*Menu`.
+confirmar en Opciones (valores que piden Left/Right: los stubs de gxMenu
+no ajustan nada, puede hacer falta tap en flechas) y en diálogos CPanel.
+Si las opciones con Left/Right no responden, hacen falta capturas de
+esas pantallas para mapear los taps.
+
+### VPK más liviano sin borrar nada (5,4 MB -> 2,6 MB)
+
+El `.vpk` pesaba 5,4 MB y el grueso no era el juego: `eboot.bin` son
+1,68 MB (ya optimizado por `vita-elf-create`; strippear el ELF de 11 MB
+a mano produce un SELF *más grande* -- probado y descartado), pero las
+18 entradas `sce_sys/manual/**/*.png` sumaban ~3,6 MB: screenshots RGB
+960x544 de ~200 KB repetidos en 3 dirs de idioma para EN (raíz, 01, 18)
+y 2 para PT (07, 17).
+
+**Fix (`CMakeLists.txt`):** en tiempo de build, `pngquant` genera copias
+de 256 colores en `build/manual_opt/{en,es,pt}/` (~44-60 KB por página,
+PSNR ~43 dB contra el original -- imperceptible) y esas copias son las
+que empaqueta `vita_create_vpk`. Los originales de `extras/manual/`
+quedan intactos y no se quitó ninguna entrada del VPK; sin `pngquant`
+en el PATH se empaquetan los originales como antes. `bg0.png` ya es
+indexada (pngquant no la achica). Resultado: 2.760.711 bytes, -49%.
+
+### Navegación genérica en el resto de los GS_*Menu (vehículo/mapa/Historia/eventos/chica/Opciones)
+
+**Causa raíz (confirmada en pseudo-C):** en casi todas estas pantallas el
+`Update()` del estado nunca llama a `gxMenu::Update()` — solo
+`CheckClearKey` (BACK=0x200000). Por eso los bits 8/4/1/2/0x100 no los lee
+nadie y lo único que funcionaba era CÍRCULO para volver.
+
+**Fix (`source/input.c`, `menu_generic_update`):** capa genérica para las
+pantallas `GS_*Menu` que no son MainMenu (espacial propia) ni IngameMenu
+(nativa verificada con pausa):
+- Enumera la tabla runtime del propio menú (`state+0x88`, entradas 0x18:
+  id/acc/flags/x/y; barra `+0x8dc`, items `+0x8d8`, extras `+0x8f0`),
+  salteando deshabilitados (flag 0x2000000) y no colocados (x/y fuera de
+  800x480). Al entrar a una pantalla loguea todos los rects (`genrect[...]`).
+- D-pad/stick salta al rect más cercano en esa dirección
+  (score = distancia principal + 2×perpendicular); foco inicial = acción
+  0x4ba (Correr/Sig./¡Elígeme!) o primera barra.
+- Pokea `+0x78`/`+0x7c` cada frame; CROSS llama `DoAction(id,0)`
+  (vtable+0x3c) directo con gate `+0x94==1`, limpiando `+0x7c` antes si es
+  barra (mismo truco que MainMenu). Sin bits de GamePad: si la tabla no
+  valida, fallback a la ruta nativa anterior.
+- Sliders = rects extra (3 por slider): Left/Right ajusta el valor —
+  volúmenes con `CGameSettings::Set{Master,Sound,Music,Engine}Volume`
+  (0..100, paso 5) y Sensibilidad escribiendo el campo `+0x20` (50..150).
+- `GS_GirlsGallery`: Left/Right sintetiza un drag táctil horizontal
+  (press/move/release), que es como su `Update` avanza las fotos.
+
+**Verificado:** compila limpio. **Pendiente en consola:** recorrer
+Elige vehículo, Seleccionar lugar, Eventos, Historia (GS_CareerMenu),
+Garaje, la chica (GS_GirlsMenu + galería), Estadísticas y Opciones
+(Controles/Vídeo/Sonido/Idioma) confirmando foco+CROSS en cada una; los
+`genrect[...]` del log sirven para ajustar el scoring si algún salto cae
+en la opción equivocada. (El intento de subir el eboot falló: la consola
+no respondía en 192.168.3.15 -- dormida o sin FTP; quedó el build listo.)
+
+**Verificado en consola (log 090):** navegación genérica OK en Opciones
+(Controles->Idioma->Sonido->Vídeo encadenados con CROSS), sliders de
+volumen ajustando con Left/Right, Historia->Correr->carrera. Falla
+reportada: en carrera, al cancelar el CPanel de "Volver al menú" y
+reintentar, la pausa ya no respondía (ni D-pad ni toques) y el Sí/No no
+se marcaba.
+
+**Fix CPanel + destrabe del índice (confirmado en pseudo-C):**
+- `GS_MainMenu::Resume` (que GS_IngameMenu hereda) deja `+0x78=-1` al
+  volver de un CPanel; `gxMenu::Update` no valida el índice antes del
+  confirm 0x100 y lee `tabla[-1]` -- en la pausa eso cae en la acción de
+  "Salir del juego" y el primer toque solo re-selecciona. Fix:
+  `menu_native_update` sanea `+0x78` fuera de rango a 0 con `+0xc8=-1`.
+- CPanel activa en el primer evento de toque (press o release) que cae
+  dentro de un botón: un dedo sostenido arrastrado Sí->No NO sirve para
+  previsualizar. Nuevo `menu_cpanel_update`: Left/Right marca Sí/No
+  pintando el hover del motor (`s_tMouseX/Y` al centro del botón +
+  `+0x9d8=1` + `Game+0x849c=0` cada frame, sin disparar), las rects se
+  leen del objeto CPanel (Sí `+0x90c`, No `+0x950`, layout `+0x7c`) con
+  fallback 270/530,y=300; CROSS confirma con un toque sintético real
+  sobre el botón marcado (dispara en el press, como un dedo). Default
+  al entrar: No. CÍRCULO sigue siendo el BACK propio de CPanel.
+
+**Verificado:** compila limpio, eboot y VPK subidos por FTP.
+**Pendiente en consola:** repetir el ciclo pausa->Volver al menú->
+cancelar (CÍRCULO)->Volver al menú->Sí, confirmando que el Sí/No se
+marca con Left/Right y que el segundo intento sale bien.

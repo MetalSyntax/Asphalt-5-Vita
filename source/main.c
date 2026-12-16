@@ -5,6 +5,8 @@
 #include "jni_media.h"
 #include "video.h"
 #include "input.h"
+#include "port_menu.h"
+#include "vita_menu.h"
 #include "audio.h"
 
 #ifdef ENABLE_PERF_TELEMETRY
@@ -100,6 +102,7 @@ static void * resolve(const char * name) {
 
 int main() {
     soloader_init_all();
+    port_menu_init();
 
     // Asphalt5Renderer.nativeInit() calls importGLInit() and appInit() itself,
     // so GXM has to be live before we get there. On Android this is implied by
@@ -200,15 +203,10 @@ int main() {
         sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
         input_poll(&jni, &jni);
 #ifdef ENABLE_PERF_TELEMETRY
-        // FRAME covers one full Render()+present -- exactly the span the
-        // Scene:: PHASE_ENTER/PHASE_EXIT pairs from patch.c subdivide, so a
-        // FRAME spike can be matched to the phase that ate it. VGLPOOL is
-        // sampled once per frame, after render, to catch the vertex pool
-        // (see gl_init()) trending toward the Bug #19/#20/#22 exhaustion
-        // before it hard-crashes the GPU.
         perf_telemetry_frame_begin();
 #endif
-        Renderer_nativeRender(&jni, &jni);
+        if (!vita_menu_active())
+            Renderer_nativeRender(&jni, &jni);
         gl_swap();
 #ifdef ENABLE_PERF_TELEMETRY
         perf_telemetry_frame_end();

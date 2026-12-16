@@ -1,7 +1,22 @@
-# Asphalt 5 HD - PS Vita Port (v1.2.0) 🏎️💨
+# Asphalt 5 HD - PS Vita Port (v1.3.0) 🏎️💨
 
 **Asphalt 5** for PS Vita is fully playable from start to finish with physical controls, full
 audio and cutscene video.
+
+### 🆕 What's new in v1.3.0
+Menus are now driven by the engine's own focus instead of a free virtual cursor:
+* **gxMenu menus** get focus through direct `GamePad::KeyboardKeyPressed/Released` edges
+  (bits 8/4/1/2, `0x100` to confirm), because Android keycodes never carry the confirm bit.
+* **Main menu**: spatial 2-column navigation (right → Carrera Ráp. → Salir/Info/GameLoft).
+* **Other GS_\*Menu screens** (vehicle, map, History, events, garage, girl + gallery,
+  statistics, options): generic layer that enumerates the menu's rects at runtime, moves
+  focus to the nearest rect and confirms through the engine's `DoAction(id,0)`. Volume and
+  sensitivity sliders adjust with Left/Right.
+* **Yes/No dialogs**: Left/Right marks the option (engine hover, no activation), CROSS
+  confirms. Cancelling a dialog no longer leaves the pause menu unresponsive.
+* The VPK went from 5.4 MB to 2.6 MB (manual pages quantized at build time; originals kept).
+* Known issues: the D-Pad does not reach the Events entry yet; in Options, moving down from
+  the last entry wraps to the first (Controls) instead of staying.
 
 ### 🆕 What's new in v1.2.0
 Fixes for the issues reported on GitHub after v1.0 — thanks for the reports!
