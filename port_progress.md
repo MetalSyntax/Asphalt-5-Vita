@@ -2660,3 +2660,20 @@ se marcaba.
 **Pendiente en consola:** repetir el ciclo pausa->Volver al menú->
 cancelar (CÍRCULO)->Volver al menú->Sí, confirmando que el Sí/No se
 marca con Left/Right y que el segundo intento sale bien.
+
+**Verificado en consola (log 091):** el ciclo completo anduvo (salir de
+carrera tras cancelar y reintentar). La navegación quedó medida botón
+por botón: Garaje cicla autos con las flechas, la chica Kate cicla 5
+veces con Izda. y confirma con ¡Elígeme!, Historia recorre toda la
+barra. Dos bugs medidos: (1) el ítem 0 de la barra (Eventos en Historia,
+pestaña Controles en Opciones) tiene y=-60 en la tabla y la validación
+`y>=0` lo descartaba -- el D-pad no llegaba nunca (el usuario entró a
+Eventos con un toque real en (765,45)); (2) GS_StatisticsMenu no coloca
+sus rects en la tabla runtime (enumeración siempre vacía); además el
+CROSS durante la animación de entrada (+0x94=0) se perdía siempre.
+
+**Fix:** aceptar `y>=-96`; si el rect con foco está temporalmente sin
+colocar se saltea el frame en vez de resetear el foco (eso hacía saltar
+el foco a la primera opción en Opciones); CROSS diferido hasta que
+`+0x94==1` (se cancela si el usuario mueve el foco); rects sintetizadas
+de respaldo solo para GS_StatisticsMenu. Compila limpio, subido por FTP.

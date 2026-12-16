@@ -861,6 +861,7 @@ static void *s_gen_prev_vtable = (void *) -1;
 static bool s_gen_dir_down[4] = { false, false, false, false }; // up/down/left/right
 static uint64_t s_gen_repeat_at[4] = { 0, 0, 0, 0 };
 static bool s_gen_cross_down = false;
+static bool s_gen_confirm_pending = false; // CROSS pressed during intro (+0x94!=1)
 static int s_gal_phase = 0; // girls-gallery drag: 0 idle, 1 pressed, 2 moved
 static int s_gal_dir = 0;
 
@@ -883,7 +884,10 @@ static bool gen_enumerate(void *state, bool log_rects) {
         bool is_extra = i >= s_gen_bar + s_gen_items;
         if (!is_extra && e->id != i)
             continue; // table not (yet) describing this menu
-        if (e->x < 0 || e->x >= 800 || e->y < 0 || e->y >= 480)
+        // Bar item 0 is placed at y=-60 (i*96-60, partially off-screen)
+        // by Resume -- it is a real, reachable option (Eventos in
+        // CareerMenu, Controles tab in Options), so allow y >= -96.
+        if (e->x < 0 || e->x >= 800 || e->y < -96 || e->y >= 480)
             continue; // unplaced / not yet adjusted (extras before first render)
         gen_rect *r = &s_gen_rects[s_gen_count++];
         r->id = i;
@@ -1056,6 +1060,7 @@ static void gen_apply_dir(int dir) {
     }
     if (best >= 0) {
         s_gen_focus = best;
+        s_gen_confirm_pending = false; // changed my mind before it fired
         l_info("input: genmenu focus -> id %d (dir %d)", best, dir);
     }
 }
@@ -1080,14 +1085,41 @@ static bool menu_generic_update(void *state, void *vtable_base,
         s_gen_prev_vtable = vtable_base;
         s_gen_focus = -1;
         s_gen_cross_down = false;
+        s_gen_confirm_pending = false;
         s_gal_phase = 0;
         memset(s_gen_dir_down, 0, sizeof(s_gen_dir_down));
         l_info("input: generic menu entered (vtable %p)", vtable_base);
     }
-    if (!gen_enumerate(state, entered))
-        return false;
-    if (s_gen_focus < 0 || !gen_find(s_gen_focus))
+    if (!gen_enumerate(state, entered)) {
+        // GS_StatisticsMenu never places its bar rects in the runtime
+        // table (x/y stay -1), so enumeration always fails there --
+        // fall back to the right-column layout from its screenshot.
+        static void *vt_stats = NULL;
+        static bool resolved_stats = false;
+        if (!resolved_stats) {
+            resolved_stats = true;
+            vt_stats = (void *) so_symbol(&so_mod, "_ZTV17GS_StatisticsMenu");
+        }
+        if (!vt_stats || vtable_base != vt_stats)
+            return false;
+        s_gen_bar = 3; s_gen_items = 0; s_gen_extras = 0;
+        s_gen_count = 3;
+        s_gen_rects[0] = (gen_rect) { 0, 0x53b, 0, 725, 66, 0 };
+        s_gen_rects[1] = (gen_rect) { 1, 0x5ce, 0, 725, 154, 0 };
+        s_gen_rects[2] = (gen_rect) { 2, 0x4b9, 0, 725, 419, 0 };
+        if (entered)
+            l_info("input: genrect statistics fallback rects (table unplaced)");
+    }
+    bool focus_found = s_gen_focus >= 0 && gen_find(s_gen_focus) != NULL;
+    if (s_gen_focus < 0) {
         gen_reset_focus();
+        focus_found = s_gen_focus >= 0;
+    }
+    // Focused rect temporarily unplaced (mid-transition): wait this
+    // frame instead of resetting -- a reset here is what made the
+    // focus jump back to the first option in Options.
+    if (!focus_found)
+        return true;
     if (s_gen_focus < 0)
         return false;
 
@@ -1147,21 +1179,26 @@ static bool menu_generic_update(void *state, void *vtable_base,
     }
 
     bool confirm_edge = cross_down && !s_gen_cross_down;
-    if (confirm_edge) {
+    if (confirm_edge && *(int *) ((uint8_t *) state + 0x94) != 1) {
+        // Pressed during the intro animation: the engine would ignore
+        // it, so remember it and fire as soon as the menu is idle.
+        s_gen_confirm_pending = true;
+        l_info("input: genmenu confirm deferred, +0x94=%d",
+               *(int *) ((uint8_t *) state + 0x94));
+    }
+    bool confirm_now = confirm_edge || (s_gen_confirm_pending &&
+                       *(int *) ((uint8_t *) state + 0x94) == 1);
+    if (confirm_now && *(int *) ((uint8_t *) state + 0x94) == 1) {
+        s_gen_confirm_pending = false;
         gen_poke(state, true);
-        if (*(int *) ((uint8_t *) state + 0x94) == 1) {
-            void **vt = *(void ***) state;
-            fn_DoAction do_action = (fn_DoAction) vt[0x3c / 4];
-            l_info("input: genmenu confirm DoAction(id=%d)", s_gen_focus);
-            do_action(state, s_gen_focus, 0);
-        } else {
-            l_info("input: genmenu confirm skipped, +0x94=%d",
-                   *(int *) ((uint8_t *) state + 0x94));
-        }
+        void **vt = *(void ***) state;
+        fn_DoAction do_action = (fn_DoAction) vt[0x3c / 4];
+        l_info("input: genmenu confirm DoAction(id=%d)", s_gen_focus);
+        do_action(state, s_gen_focus, 0);
     }
     s_gen_cross_down = cross_down;
 
-    if (!confirm_edge)
+    if (!confirm_now)
         gen_poke(state, false);
     return true;
 }
